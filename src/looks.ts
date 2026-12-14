@@ -11,11 +11,29 @@ export const PRINT_LOOKS: { id: PrintLook; label: string; hint: string }[] = [
   { id: 'blank', label: 'Blank', hint: 'Empty frames, draw from scratch' },
 ];
 
-export interface PrintOptions { look: PrintLook; fade: number /* 0..0.9 extra lightening */ }
+export type Onion = 'off' | 'prev' | 'both';
+
+export const ONION_MODES: { id: Onion; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'prev', label: 'Previous' },
+  { id: 'both', label: 'Both sides' },
+];
+
+export interface PrintOptions {
+  look: PrintLook;
+  fade: number; // 0..0.9 extra lightening
+  onion?: Onion;
+}
+
+type Src = CanvasImageSource & { width: number; height: number };
+
+/** Ghost neighbours, as in traditional animation paper. Non-photo blue for the previous frame, a warm red for the next. */
+const ONION_PREV = [96, 170, 214];
+const ONION_NEXT = [226, 120, 110];
 
 type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
 
-export function applyPrintLook(src: CanvasImageSource & { width: number; height: number }, opts: PrintOptions, maxW = 1100): OffscreenCanvas {
+export function applyPrintLook(src: Src, opts: PrintOptions, maxW = 1100, neighbours: { prev?: Src | null; next?: Src | null } = {}): OffscreenCanvas {
   const scale = Math.min(1, maxW / src.width);
   const w = Math.round(src.width * scale), h = Math.round(src.height * scale);
   const c = new OffscreenCanvas(w, h);
@@ -23,16 +41,16 @@ export function applyPrintLook(src: CanvasImageSource & { width: number; height:
   if (opts.look === 'blank') {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, w, h);
-    return c;
-  }
-  ctx.drawImage(src, 0, 0, w, h);
+  } else ctx.drawImage(src, 0, 0, w, h);
   const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
   const n = w * h;
   const lum = new Float32Array(n);
   for (let i = 0; i < n; i++) lum[i] = 0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2];
 
-  if (opts.look === 'mono' || opts.look === 'faded') {
+  if (opts.look === 'blank') {
+    // nothing: white paper
+  } else if (opts.look === 'mono' || opts.look === 'faded') {
     const mono = opts.look === 'mono';
     for (let i = 0; i < n; i++) {
       for (let k = 0; k < 3; k++) {
@@ -47,23 +65,9 @@ export function applyPrintLook(src: CanvasImageSource & { width: number; height:
       d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
     }
   } else if (opts.look === 'lines') {
-    const b = blur(lum, w, h);
-    let max = 1;
-    const mag = new Float32Array(n);
-    for (let y = 1; y < h - 1; y++)
-      for (let x = 1; x < w - 1; x++) {
-        const i = y * w + x;
-        const gx = -b[i - w - 1] - 2 * b[i - 1] - b[i + w - 1] + b[i - w + 1] + 2 * b[i + 1] + b[i + w + 1];
-        const gy = -b[i - w - 1] - 2 * b[i - w] - b[i - w + 1] + b[i + w - 1] + 2 * b[i + w] + b[i + w + 1];
-        mag[i] = Math.hypot(gx, gy);
-        if (mag[i] > max) max = mag[i];
-      }
-    // Normalise against a high percentile so a few strong edges don't wash out the rest
-    const sorted = Float32Array.from(mag).sort();
-    const ref = Math.max(sorted[Math.floor(n * 0.97)], max * 0.15, 1);
+    const e = edgeMap(lum, w, h);
     for (let i = 0; i < n; i++) {
-      const e = Math.min(1, mag[i] / ref);
-      const v = 255 - 255 * Math.pow(e, 0.8) * 0.9;
+      const v = 255 - 255 * Math.pow(e[i], 0.8) * 0.9;
       d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
     }
   }
@@ -71,8 +75,53 @@ export function applyPrintLook(src: CanvasImageSource & { width: number; height:
     const f = Math.min(0.9, opts.fade);
     for (let i = 0; i < n * 4; i++) if ((i & 3) !== 3) d[i] = 255 - (255 - d[i]) * (1 - f);
   }
+  if (opts.onion && opts.onion !== 'off') {
+    const layers: [Src | null | undefined, number[]][] = [[neighbours.prev, ONION_PREV]];
+    if (opts.onion === 'both') layers.push([neighbours.next, ONION_NEXT]);
+    for (const [ghost, col] of layers) {
+      if (!ghost) continue;
+      const e = edgeMap(luminance(ghost, w, h), w, h);
+      for (let i = 0; i < n; i++) {
+        const a = Math.min(1, e[i] * 1.1) * 0.75;
+        if (a < 0.02) continue;
+        // multiply the ink colour in, like a light pencil line under the print
+        for (let k = 0; k < 3; k++) d[i * 4 + k] *= 1 - a * (1 - col[k] / 255);
+      }
+    }
+  }
   ctx.putImageData(img, 0, 0);
   return c;
+}
+
+function luminance(src: Src, w: number, h: number): Float32Array {
+  const c = new OffscreenCanvas(w, h);
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(src, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const out = new Float32Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = 0.2126 * d[i * 4] + 0.7152 * d[i * 4 + 1] + 0.0722 * d[i * 4 + 2];
+  return out;
+}
+
+/** Sobel edge strength, normalised to 0..1 against a high percentile. */
+export function edgeMap(lum: Float32Array, w: number, h: number): Float32Array {
+  const n = w * h;
+  const b = blur(lum, w, h);
+  let max = 1;
+  const mag = new Float32Array(n);
+  for (let y = 1; y < h - 1; y++)
+    for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      const gx = -b[i - w - 1] - 2 * b[i - 1] - b[i + w - 1] + b[i - w + 1] + 2 * b[i + 1] + b[i + w + 1];
+      const gy = -b[i - w - 1] - 2 * b[i - w] - b[i - w + 1] + b[i + w - 1] + 2 * b[i + w] + b[i + w + 1];
+      mag[i] = Math.hypot(gx, gy);
+      if (mag[i] > max) max = mag[i];
+    }
+  // Normalise against a high percentile so a few strong edges don't wash out the rest
+  const sorted = Float32Array.from(mag).sort();
+  const ref = Math.max(sorted[Math.floor(n * 0.97)], max * 0.15, 1);
+  for (let i = 0; i < n; i++) mag[i] = Math.min(1, mag[i] / ref);
+  return mag;
 }
 
 function blur(src: Float32Array, w: number, h: number) {

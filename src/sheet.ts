@@ -44,7 +44,7 @@ export async function drawSheet(p: Painter, c: SheetContent) {
   p.text('sheetreel', hx, hy + 5.2, 5.2, 0, true);
   p.text(c.title.slice(0, 48), hx, hy + 10.5, 3.2, 0.15);
   const first = c.firstFrameNumber, last = c.firstFrameNumber + c.frames.length - 1;
-  p.text(`Sheet ${c.info.sheet + 1} of ${c.info.sheets}  ·  frames ${first}–${last} of ${c.info.total}  ·  ${trim(c.info.fps)} fps  ·  ${c.info.project}`, hx, hy + 15.2, 2.8, 0.35);
+  p.text(`Sheet ${c.info.sheet + 1} of ${c.info.sheets}      Frames ${first}-${last} of ${c.info.total}      ${trim(c.info.fps)} fps      Project ${c.info.project}`, hx, hy + 15.2, 2.8, 0.35);
 
   // QR with the sheet's identity and layout
   const qr = QRCode.create(encodeSheetInfo(c.info), { errorCorrectionLevel: 'M' });

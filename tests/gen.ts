@@ -147,3 +147,35 @@ export async function probe(b: Blob) {
   const a = await input.getPrimaryAudioTrack();
   return { size: b.size, dur: +(await input.computeDuration()).toFixed(3), w: v?.displayWidth, h: v?.displayHeight, codec: v?.codec, audio: a?.codec ?? null };
 }
+
+/** RGBA canvas -> I420 bytes (for a Y4M fake camera stream). */
+export async function toI420(blob: Blob, w: number, h: number): Promise<string> {
+  const bmp = await createImageBitmap(blob);
+  const c = new OffscreenCanvas(w, h);
+  const ctx = c.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(bmp, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data;
+  const out = new Uint8Array(w * h * 1.5);
+  const Y = out.subarray(0, w * h), U = out.subarray(w * h, w * h * 1.25), V = out.subarray(w * h * 1.25);
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      Y[y * w + x] = Math.max(0, Math.min(255, 0.257 * r + 0.504 * g + 0.098 * b + 16));
+      if (!(x & 1) && !(y & 1)) {
+        const k = (y >> 1) * (w >> 1) + (x >> 1);
+        U[k] = Math.max(0, Math.min(255, -0.148 * r - 0.291 * g + 0.439 * b + 128));
+        V[k] = Math.max(0, Math.min(255, 0.439 * r - 0.368 * g - 0.071 * b + 128));
+      }
+    }
+  let s = '';
+  for (let i = 0; i < out.length; i += 0x8000) s += String.fromCharCode(...out.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export function hasBlueInk(c: HTMLCanvasElement): number {
+  const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (d[i + 2] > d[i] + 40 && d[i + 2] > d[i + 1] + 10 && d[i] < 200) n++;
+  return n;
+}
