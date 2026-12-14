@@ -250,11 +250,12 @@ input[type='range'] { accent-color: var(--accent); width: 100%; }
 .tally { position: relative; width: 132px; height: 132px; }
 .tally-ring { width: 100%; height: 100%; transform: rotate(-90deg); }
 .tally-bg { fill: none; stroke: var(--line); stroke-width: 7; }
-.tally-fg { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; transition: stroke-dashoffset 0.8s var(--ease); }
+.tally-fg { fill: none; stroke: var(--accent); stroke-width: 7; stroke-linecap: round; stroke-dasharray: 326.73; stroke-dashoffset: 326.73; transition: stroke-dashoffset 0.8s var(--ease); }
 .tally-num { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; }
 .tally-num b { font-size: 34px; font-weight: 760; letter-spacing: -0.03em; line-height: 1; }
 .tally-num span { font: 10.5px var(--mono); color: var(--text-3); margin-top: 4px; }
 .slots { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 10px; }
+.slots .hint { grid-column: 1 / -1; margin: 0; max-width: 40ch; }
 .slot { aspect-ratio: 210 / 297; border-radius: 6px; border: 1.5px dashed var(--line-2); display: grid; place-items: center; font: 12px var(--mono); color: var(--text-3); position: relative; overflow: hidden; background: var(--bg-2); }
 .slot.full { border-style: solid; border-color: transparent; background: #fff; box-shadow: 0 6px 18px rgb(0 0 0 / 0.25); animation: pop 0.5s var(--ease) both; }
 .slot canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
