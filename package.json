@@ -1,15 +1,16 @@
 {
   "name": "sheetreel",
-  "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "version": "0.1.0",
+  "description": "Video to printable contact sheets and back: paint by hand, scan, rebuild the animation. Runs in the browser.",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc",
+    "test": "node tests/e2e.mjs"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
+  "license": "MIT",
+  "type": "module",
   "dependencies": {
     "fflate": "^0.8.4",
     "gifenc": "^1.0.3",
@@ -22,7 +23,9 @@
   },
   "devDependencies": {
     "@types/qrcode": "^1.5.6",
+    "playwright-core": "1.66",
     "typescript": "^7.0.2",
     "vite": "^8.4.3"
-  }
+  },
+  "private": true
 }

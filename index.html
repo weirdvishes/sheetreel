@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>sheetreel — video to paper and back</title>
+  <meta name="theme-color" content="#f2eee5" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231b1a17'/%3E%3Crect x='7' y='7' width='8' height='8' fill='%23f2eee5'/%3E%3Crect x='17' y='17' width='8' height='8' fill='%23e8432d'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="reg" aria-hidden="true"></span>sheetreel</div>
+    <nav class="steps" aria-label="Steps">
+      <button data-step="clip" class="active"><b>1</b>Clip</button>
+      <button data-step="print"><b>2</b>Print</button>
+      <button data-step="scan"><b>3</b>Scan</button>
+      <button data-step="edit"><b>4</b>Edit &amp; export</button>
+    </nav>
+    <div class="project"><span id="projectLabel">No project</span><button id="newProject" class="ghost small">New</button></div>
+  </header>
+
+  <main>
+    <!-- 1. CLIP -->
+    <section id="step-clip" class="step active">
+      <div class="intro">
+        <h1>From screen to paper<br />and back again.</h1>
+        <p>Drop in a clip, choose the frames, print them as sheets. Paint, cut, collage, draw. Scan or photograph the sheets and sheetreel straightens, crops and rebuilds your animation. Everything runs on this device; nothing is uploaded.</p>
+      </div>
+
+      <label class="drop" id="clipDrop">
+        <input type="file" id="clipInput" accept="video/*" hidden />
+        <span class="drop-title">Drop a video here</span>
+        <span class="drop-sub">or click to choose · MP4, MOV, WebM</span>
+      </label>
+
+      <div id="clipEditor" class="card hidden">
+        <div class="clip-grid">
+          <div class="video-wrap">
+            <video id="clipVideo" playsinline muted controls></video>
+            <div class="trim">
+              <div class="trim-row">
+                <label>In <input type="number" id="inT" step="0.01" min="0" /> s</label>
+                <button id="setIn" class="ghost small">Set to playhead</button>
+              </div>
+              <div class="trim-row">
+                <label>Out <input type="number" id="outT" step="0.01" min="0" /> s</label>
+                <button id="setOut" class="ghost small">Set to playhead</button>
+              </div>
+            </div>
+          </div>
+          <div class="clip-side">
+            <h3>Frames</h3>
+            <label class="field">Frames per second
+              <select id="sampleFps">
+                <option value="4">4 fps · very loose</option>
+                <option value="6">6 fps</option>
+                <option value="8">8 fps · on threes</option>
+                <option value="12" selected>12 fps · on twos</option>
+                <option value="15">15 fps</option>
+                <option value="24">24 fps · on ones</option>
+                <option value="native">Every source frame</option>
+              </select>
+            </label>
+            <p class="meta" id="clipMeta"></p>
+            <p class="estimate" id="clipEstimate"></p>
+            <button id="pullFrames" class="primary">Pull frames</button>
+            <div class="progress hidden" id="pullProgress"><i></i></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="framePicker" class="card hidden">
+        <div class="row between">
+          <h3>Pick your frames <span class="count" id="keptCount"></span></h3>
+          <div class="row gap">
+            <button class="ghost small" data-pick="all">Keep all</button>
+            <button class="ghost small" data-pick="2">Every 2nd</button>
+            <button class="ghost small" data-pick="3">Every 3rd</button>
+            <button class="ghost small" data-pick="invert">Invert</button>
+          </div>
+        </div>
+        <p class="hint">Click a frame to drop it. Shift-click to drop or keep a range.</p>
+        <div class="strip" id="frameStrip"></div>
+        <div class="row end"><button class="primary" data-goto="print">Next: lay out sheets →</button></div>
+      </div>
+    </section>
+
+    <!-- 2. PRINT -->
+    <section id="step-print" class="step">
+      <div class="print-grid">
+        <aside class="card controls">
+          <h3>Sheets</h3>
+          <label class="field">Title on sheets <input type="text" id="title" maxlength="48" /></label>
+          <div class="pair">
+            <label class="field">Paper
+              <select id="paper"><option>A4</option><option>Letter</option><option>A3</option></select>
+            </label>
+            <label class="field">Orientation
+              <select id="orientation"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select>
+            </label>
+          </div>
+          <div class="pair">
+            <label class="field">Columns <input type="number" id="cols" min="1" max="8" /></label>
+            <label class="field">Rows <input type="number" id="rows" min="1" max="10" /></label>
+          </div>
+          <label class="check"><input type="checkbox" id="autoGrid" checked /> Pick a grid for me</label>
+          <p class="meta" id="gridMeta"></p>
+
+          <h3>Print look</h3>
+          <div class="chips" id="looks"></div>
+          <label class="field">Lighten <input type="range" id="fade" min="0" max="0.85" step="0.05" value="0" /></label>
+          <label class="check"><input type="checkbox" id="outline" checked /> Thin frame outlines</label>
+
+          <button id="downloadPdf" class="primary">Download printable PDF</button>
+          <div class="progress hidden" id="pdfProgress"><i></i></div>
+          <p class="hint">Print at 100% / “Actual size”, not “Fit to page”. Then make your art inside the frames. Keep the black squares visible: they’re how sheetreel finds every frame again.</p>
+        </aside>
+        <div class="sheet-preview">
+          <div class="row between">
+            <span class="meta" id="sheetNav"></span>
+            <div class="row gap">
+              <button class="ghost small" id="prevSheet">←</button>
+              <button class="ghost small" id="nextSheet">→</button>
+            </div>
+          </div>
+          <div class="paper"><canvas id="sheetCanvas"></canvas></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. SCAN -->
+    <section id="step-scan" class="step">
+      <div class="intro">
+        <h2>Bring the sheets back.</h2>
+        <p>Flatbed scans (images or PDF) or phone photos both work. Sheets can be in any order, rotated or shot at an angle. Each sheet has a QR code, so you can even do this step on your phone without the original clip.</p>
+      </div>
+      <div class="scan-actions">
+        <label class="drop compact" id="scanDrop">
+          <input type="file" id="scanInput" accept="image/*,application/pdf" multiple hidden />
+          <span class="drop-title">Drop scans or photos</span>
+          <span class="drop-sub">JPG, PNG, HEIC (Safari), PDF · as many as you like</span>
+        </label>
+        <label class="camera">
+          <input type="file" id="cameraInput" accept="image/*" capture="environment" hidden />
+          <span>📷 Take a photo</span>
+        </label>
+      </div>
+      <div class="row gap">
+        <label class="check"><input type="checkbox" id="whiteBalance" checked /> Even out paper colour &amp; lighting</label>
+      </div>
+      <div id="scanSummary" class="summary hidden"></div>
+      <div id="scanList" class="scan-list"></div>
+      <div class="row end"><button class="primary hidden" id="toEdit" data-goto="edit">Next: edit &amp; export →</button></div>
+    </section>
+
+    <!-- 4. EDIT -->
+    <section id="step-edit" class="step">
+      <div class="edit-grid">
+        <div class="player card">
+          <div class="stage"><canvas id="playerCanvas" width="960" height="540"></canvas></div>
+          <div class="transport">
+            <button id="playBtn" class="primary small">Play</button>
+            <input type="range" id="scrub" min="0" max="0" value="0" />
+            <span class="meta" id="posLabel">0 / 0</span>
+            <button id="compareBtn" class="ghost small" title="Hold to see the original">Hold: original</button>
+          </div>
+          <div class="timeline" id="timeline"></div>
+          <div class="frame-tools hidden" id="frameTools">
+            <span class="meta" id="frameToolsLabel"></span>
+            <label>Hold <select id="holdSel"><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select> frames</label>
+            <label class="check"><input type="checkbox" id="skipChk" /> Skip</label>
+          </div>
+        </div>
+        <aside class="card controls">
+          <h3>Playback</h3>
+          <div class="pair">
+            <label class="field">FPS <input type="number" id="fps" min="1" max="60" step="1" /></label>
+            <label class="field">Mode
+              <select id="mode"><option value="loop">Loop</option><option value="pingpong">Ping-pong</option></select>
+            </label>
+          </div>
+          <label class="check"><input type="checkbox" id="reverse" /> Reverse</label>
+          <label class="field">Frames without a scan
+            <select id="missing"><option value="source">Use the original frame</option><option value="hold">Hold the previous scan</option><option value="drop">Leave them out</option></select>
+          </label>
+
+          <h3>Look</h3>
+          <label class="field">Trim edges <input type="range" id="crop" min="0" max="0.15" step="0.005" /></label>
+          <label class="field">Boil / jitter <input type="range" id="boil" min="0" max="1" step="0.05" /></label>
+          <label class="field">Boil every <select id="boilEvery"><option value="1">frame</option><option value="2">2 frames</option><option value="3">3 frames</option><option value="4">4 frames</option></select></label>
+          <label class="field">Mix in original <input type="range" id="mix" min="0" max="1" step="0.05" /></label>
+          <label class="field">Mix mode
+            <select id="blend"><option value="multiply">Multiply</option><option value="source-over">Normal</option><option value="screen">Screen</option><option value="overlay">Overlay</option><option value="difference">Difference</option></select>
+          </label>
+          <label class="field">Brightness <input type="range" id="brightness" min="-0.6" max="0.6" step="0.02" /></label>
+          <label class="field">Contrast <input type="range" id="contrast" min="-0.6" max="0.8" step="0.02" /></label>
+          <label class="field">Saturation <input type="range" id="saturation" min="-1" max="1" step="0.05" /></label>
+          <label class="field">Grain <input type="range" id="grain" min="0" max="1" step="0.05" /></label>
+          <button class="ghost small" id="resetLook">Reset look</button>
+
+          <h3>Export</h3>
+          <div class="pair">
+            <label class="field">Format
+              <select id="format"><option value="mp4">MP4</option><option value="gif">GIF</option><option value="png">PNG frames (.zip)</option></select>
+            </label>
+            <label class="field">Width
+              <select id="outWidth"><option value="0">Original</option><option value="1920">1920</option><option value="1280" selected>1280</option><option value="1080">1080</option><option value="720">720</option><option value="480">480</option></select>
+            </label>
+          </div>
+          <div class="pair">
+            <label class="field">Repeat <select id="repeat"><option value="1">once</option><option value="2">×2</option><option value="3">×3</option><option value="5">×5</option></select></label>
+            <label class="check"><input type="checkbox" id="withAudio" checked /> Original audio</label>
+          </div>
+          <button id="exportBtn" class="primary">Export</button>
+          <div class="progress hidden" id="exportProgress"><i></i></div>
+          <p class="meta" id="exportMeta"></p>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast hidden"></div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

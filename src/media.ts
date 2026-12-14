@@ -25,7 +25,8 @@ export async function openClip(file: File | Blob, name = (file as File).name || 
   if (!(await video.canDecode())) throw new Error('This browser can’t decode this video codec. Try an MP4 (H.264) file, or Chrome.');
   let audio = await input.getPrimaryAudioTrack();
   if (audio && !(await audio.canDecode())) audio = null;
-  const duration = await input.computeDuration();
+  // The video track's own duration: the container's can run past the last frame (audio padding).
+  const duration = (await video.computeDurationOrNull()) ?? (await input.computeDuration());
   let nativeFps = 30;
   try {
     const stats = await video.computePacketStats(100);
@@ -133,7 +134,7 @@ export async function exportGif(opts: { width: number; height: number; fps: numb
     if (i % 4 === 0) await new Promise((r) => setTimeout(r));
   }
   gif.finish();
-  return new Blob([gif.bytes()], { type: 'image/gif' });
+  return new Blob([gif.bytes() as BlobPart], { type: 'image/gif' });
 }
 
 export async function exportPngZip(opts: { width: number; height: number; frames: number; render: RenderFn; onProgress?: (p: number) => void }): Promise<Blob> {
@@ -148,5 +149,5 @@ export async function exportPngZip(opts: { width: number; height: number; frames
     files[`frame_${String(i + 1).padStart(4, '0')}.png`] = new Uint8Array(await blob.arrayBuffer());
     opts.onProgress?.((i + 1) / frames);
   }
-  return new Blob([zipSync(files, { level: 0 })], { type: 'application/zip' });
+  return new Blob([zipSync(files, { level: 0 }) as BlobPart], { type: 'application/zip' });
 }
