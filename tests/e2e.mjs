@@ -20,9 +20,11 @@ function findChrome() {
 }
 
 const server = await createServer({ server: { port: 5199, host: '127.0.0.1' }, logLevel: 'warn' });
+const BASE = 'https://127.0.0.1:5199';
 await server.listen();
 const browser = await chromium.launch({ executablePath: findChrome(), args: ['--autoplay-policy=no-user-gesture-required'] });
-const page = await browser.newPage({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1 });
+const ctxA = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 1, ignoreHTTPSErrors: true, colorScheme: 'dark' });
+const page = await ctxA.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -39,9 +41,14 @@ const shot = (name) => page.screenshot({ path: `${OUT}/${name}.png`, fullPage: f
 const t0 = Date.now();
 
 try {
-  await page.goto('http://127.0.0.1:5199/');
+  await page.goto(BASE + '/');
+  await page.waitForTimeout(1500);
+  await shot('0-hero-dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.waitForTimeout(300);
+  await shot('0-hero-light');
+  await page.emulateMedia({ colorScheme: 'dark' });
   await page.waitForFunction(() => window.__sheetreel);
-  await shot('0-empty');
 
   // 1. Clip
   const clipInfo = await page.evaluate(async () => {
@@ -68,13 +75,21 @@ try {
   // 2. Print
   await page.click('.steps button[data-step="print"]');
   await page.waitForTimeout(400);
-  await page.click('.chip[data-look="faded"]');
+  await page.click('.look[data-look="faded"]');
   await page.waitForTimeout(300);
   await shot('2-print-faded');
-  await page.click('.chip[data-look="lines"]');
+  await page.click('.look[data-look="lines"]');
   await page.waitForTimeout(300);
   await shot('2-print-lines');
-  await page.click('.chip[data-look="color"]');
+  // Onion skin: with trace lines the print is grey, so any blue ink comes from the onion layer
+  const blueOff = await page.evaluate(async () => (await import('/tests/gen.ts')).hasBlueInk(document.getElementById('sheetCanvas')));
+  await page.click('#onion button[data-onion="prev"]');
+  await page.waitForTimeout(600);
+  const blueOn = await page.evaluate(async () => (await import('/tests/gen.ts')).hasBlueInk(document.getElementById('sheetCanvas')));
+  check(blueOn > 2000 && blueOn > blueOff * 5, `onion skin draws the previous frame in non-photo blue (${blueOff} → ${blueOn} blue pixels)`);
+  await shot('2-print-onion');
+  await page.click('#onion button[data-onion="off"]');
+  await page.click('.look[data-look="color"]');
   const grid = await page.evaluate(() => ({ ...window.__sheetreel.S.print, sheets: window.__sheetreel.sheetCount() }));
   console.log('grid', grid);
   await page.evaluate(() => { window.__blobs = []; });
@@ -195,6 +210,7 @@ try {
   await page.click('#playBtn');
   await page.waitForTimeout(700);
   await page.click('#playBtn');
+  await shot('4-play');
 
   for (const fmt of ['mp4', 'gif', 'png']) {
     await page.evaluate(() => { window.__blobs = []; });
@@ -219,8 +235,84 @@ try {
     } else check(info.size > 10000, `${fmt.toUpperCase()} export (${(info.size / 1024).toFixed(0)} KB)`);
   }
 
+  // ---- Live camera + phone handoff, with a fake camera stream showing simulated photos of sheets 1 and 2 ----
+  const W = 1080, H = 1440;
+  const frames = await page.evaluate(async ({ W, H }) => {
+    const gen = await import('/tests/gen.ts');
+    const desk = document.createElement('canvas'); desk.width = W; desk.height = H;
+    const g = desk.getContext('2d'); g.fillStyle = '#2b2118'; g.fillRect(0, 0, W, H);
+    const deskBlob = await new Promise((r) => desk.toBlob(r, 'image/jpeg'));
+    const out = [await gen.toI420(deskBlob, W, H)];
+    for (const k of [0, 1]) {
+      const photo = await gen.simulatePhoto(window.__pageCanvases[k], { outW: W, outH: H, quad: [[110, 90], [980, 120], [1010, 1330], [80, 1300]], bend: 4, light: 0.35, noise: 8, blur: 0.6, seed: 40 + k });
+      out.push(await gen.toI420(photo, W, H));
+    }
+    return out;
+  }, { W, H });
+  const fps = 10;
+  const order = [...Array(6).fill(0), ...Array(22).fill(1), ...Array(6).fill(0), ...Array(22).fill(2)];
+  const parts = [Buffer.from(`YUV4MPEG2 W${W} H${H} F${fps}:1 Ip A1:1 C420jpeg\n`)];
+  const raw = frames.map((b) => Buffer.from(b, 'base64'));
+  for (const k of order) parts.push(Buffer.from('FRAME\n'), raw[k]);
+  const y4m = join(process.cwd(), OUT, 'fake-camera.y4m');
+  writeFileSync(y4m, Buffer.concat(parts));
+
+  const camBrowser = await chromium.launch({ executablePath: findChrome(), args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-video-capture=${y4m}`] });
+  try {
+    // (a) Live camera on its own, no project on this device: sheets identify themselves by QR
+    const ctxB = await camBrowser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ignoreHTTPSErrors: true, colorScheme: 'dark', isMobile: true, hasTouch: true });
+    const cam = await ctxB.newPage();
+    cam.on('pageerror', (e) => errors.push('cam: ' + e));
+    await cam.goto(BASE + '/');
+    await cam.waitForFunction(() => window.__sheetreel);
+    await cam.evaluate(() => window.__sheetreel.go('scan'));
+    await cam.click('#liveCamera');
+    await cam.waitForSelector('.cam video');
+    await cam.waitForTimeout(1200);
+    await cam.screenshot({ path: `${OUT}/6-camera.png` });
+    await cam.waitForFunction(() => window.__sheetreel.sheetsDone().size >= 2, null, { timeout: 30000 }).catch(() => {});
+    const camRes = await cam.evaluate(() => ({ sheets: [...window.__sheetreel.sheetsDone()].sort(), frames: window.__sheetreel.S.scans.size, results: window.__sheetreel.results.map((r) => r.res.ok ? 'ok s' + r.res.info.sheet : r.res.error + ' ' + r.res.markersFound + '/' + r.res.markersExpected) }));
+    await cam.screenshot({ path: `${OUT}/6-camera-captured.png` });
+    check(camRes.sheets.join() === '0,1' && camRes.frames === 20, `live camera auto-captured sheets 1 and 2 by itself (${JSON.stringify(camRes)})`);
+    check(camRes.results.length <= 3, `live camera does not re-capture a sheet it already has (${camRes.results.length} captures)`);
+    await ctxB.close();
+
+    // (b) Phone handoff: this desk page pairs, a phone page scans, frames land here
+    await page.evaluate(() => { const a = window.__sheetreel; a.S.scans.clear(); a.results.length = 0; });
+    await page.click('.steps button[data-step="scan"]');
+    await page.waitForSelector('#pairPhone:not(.hidden)');
+    await page.click('#pairPhone');
+    await page.waitForFunction(() => document.getElementById('pairUrl').textContent.includes('room='));
+    const pairUrl = await page.textContent('#pairUrl');
+    await shot('7-pair-dialog');
+    const code = new URL(pairUrl).searchParams.get('room');
+    check(/^[A-Z0-9]{6}$/.test(code) && !/127\.0\.0\.1|localhost/.test(new URL(pairUrl).hostname), `pairing QR points the phone at this computer's network address (${pairUrl})`);
+    const ctxP = await camBrowser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, ignoreHTTPSErrors: true, isMobile: true, hasTouch: true });
+    const phone = await ctxP.newPage();
+    phone.on('pageerror', (e) => errors.push('phone: ' + e));
+    await phone.goto(`${BASE}/?room=${code}`);
+    await phone.waitForFunction(() => document.getElementById('remoteStatus').textContent.includes('Connected'), null, { timeout: 10000 });
+    await page.waitForFunction(() => document.getElementById('pairStatus').classList.contains('ok'), null, { timeout: 10000 });
+    check(true, 'desk and phone see each other through the local relay');
+    await phone.screenshot({ path: `${OUT}/8-phone-remote.png` });
+    await phone.click('#remoteCamera');
+    await phone.waitForFunction(() => document.querySelectorAll('.cam-chip.ok').length >= 2, null, { timeout: 40000 }).catch(() => {});
+    await phone.screenshot({ path: `${OUT}/8-phone-camera.png` });
+    const desk = await page.evaluate(() => ({ sheets: [...window.__sheetreel.sheetsDone()].sort(), frames: window.__sheetreel.S.scans.size, phone: window.__sheetreel.results.filter((r) => r.name === 'From your phone' && r.res.ok).length }));
+    const phoneChips = await phone.$$eval('.cam-chip.ok', (els) => els.map((e) => e.textContent));
+    check(desk.sheets.join() === '0,1' && desk.frames === 20 && desk.phone >= 2, `photos taken on the phone were processed on the desk (${JSON.stringify(desk)})`);
+    check(phoneChips.length >= 2, `the phone got the results back (${phoneChips.join(' | ')})`);
+    await shot('7-scan-after-phone');
+    await ctxP.close();
+  } finally {
+    await camBrowser.close();
+  }
+
+  // Restore all scans for the persistence check
+  await page.evaluate(async () => { const a = window.__sheetreel; a.addScans(window.__phoneFiles); await a.whenScansDone(); });
+
   // Persistence: reload restores clip, selection and scans
-  await page.waitForTimeout(800);
+  await page.waitForTimeout(1500);
   await page.reload();
   await page.waitForFunction(() => window.__sheetreel && window.__sheetreel.S.scans.size > 0 && window.__sheetreel.S.pulled.filter(Boolean).length === 30, null, { timeout: 30000 }).catch(() => {});
   const restored = await page.evaluate(() => ({ scans: window.__sheetreel.S.scans.size, pulled: window.__sheetreel.S.pulled.filter(Boolean).length, hold: window.__sheetreel.S.meta.get(3)?.hold }));
@@ -229,8 +321,11 @@ try {
   // Mobile layout
   await page.setViewportSize({ width: 390, height: 844 });
   await page.click('.steps button[data-step="scan"]');
-  await page.waitForTimeout(300);
+  await page.waitForTimeout(400);
   await shot('5-mobile-scan');
+  await page.click('.steps button[data-step="edit"]');
+  await page.waitForTimeout(400);
+  await shot('5-mobile-play');
 } catch (e) {
   failures++;
   console.error('ERROR', e);

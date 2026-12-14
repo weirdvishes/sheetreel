@@ -1,8 +1,8 @@
 // Scan or photo of a painted sheet -> straightened, cropped, white-balanced frames.
 import jsQR from 'jsqr';
-import { computeLayout, decodeSheetInfo, SHEET_MARKER_BASE, type Pt, type SheetInfo, type SheetLayout } from './layout';
+import { computeLayout, decodeSheetInfo, SHEET_MARKER_BASE, MARKER_MM, HEADER_MM, type Pt, type SheetInfo, type SheetLayout } from './layout';
 import { detectMarkers, resizeImageData, type Detected } from './markers';
-import { apply, robustHomography, dist, type H } from './homography';
+import { apply, fitHomography, robustHomography, dist, type H } from './homography';
 
 export interface ScanOptions {
   whiteBalance: boolean;
@@ -33,6 +33,41 @@ export async function loadImageData(src: ImageBitmap | HTMLImageElement | HTMLCa
   return ctx.getImageData(0, 0, w, h);
 }
 
+/**
+ * The QR always sits at the same offset to the right of the sheet-number
+ * marker, so straighten and enlarge just that patch before decoding. Much more
+ * reliable on phone photos where the QR is small and soft.
+ */
+function readQrNearSheetMarker(img: ImageData, m: Detected): SheetInfo | null {
+  const s = MARKER_MM / 2;
+  const H = fitHomography(
+    [{ x: -s, y: -s }, { x: s, y: -s }, { x: s, y: s }, { x: -s, y: s }],
+    m.corners,
+  );
+  if (!H) return null;
+  const qrSize = HEADER_MM - 4;
+  const left = s + 5 - 2 + 0.5, top = -qrSize / 2 - 2; // QR starts 8.5 mm right of the marker centre; 2 mm quiet zone
+  const spanW = qrSize + 4, spanH = qrSize + 4;
+  for (const pxPerMm of [14, 20]) {
+    const w = Math.round(spanW * pxPerMm), h = Math.round(spanH * pxPerMm);
+    const out = new Uint8ClampedArray(w * h * 4);
+    const d = img.data, iw = img.width, ih = img.height;
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const q = apply(H, { x: left + (x + 0.5) / pxPerMm, y: top + (y + 0.5) / pxPerMm });
+        const sx = Math.round(q.x), sy = Math.round(q.y);
+        const o = (y * w + x) * 4;
+        if (sx < 0 || sy < 0 || sx >= iw || sy >= ih) { out[o] = out[o + 1] = out[o + 2] = 255; out[o + 3] = 255; continue; }
+        const i = (sy * iw + sx) * 4;
+        out[o] = d[i]; out[o + 1] = d[i + 1]; out[o + 2] = d[i + 2]; out[o + 3] = 255;
+      }
+    const res = jsQR(out, w, h, { inversionAttempts: 'dontInvert' });
+    const info = res ? decodeSheetInfo(res.data) : null;
+    if (info) return info;
+  }
+  return null;
+}
+
 function readQr(img: ImageData): SheetInfo | null {
   for (const side of [1600, 2400, 3400]) {
     const s = Math.min(1, side / Math.max(img.width, img.height));
@@ -60,12 +95,10 @@ function markerCornersMm(center: Pt, size: number): Pt[] {
  */
 export async function processScan(img: ImageData, opts: ScanOptions, fallback?: Omit<SheetInfo, 'sheet'>): Promise<ScanResult> {
   const detected = detectMarkers(img);
-  let info = readQr(img);
+  const sm = detected.find((d) => d.id >= SHEET_MARKER_BASE);
+  let info = (sm && readQrNearSheetMarker(img, sm)) || readQr(img);
   const qrRead = !!info;
-  if (!info) {
-    const sm = detected.find((d) => d.id >= SHEET_MARKER_BASE);
-    if (fallback && sm) info = { ...fallback, sheet: sm.id - SHEET_MARKER_BASE };
-  }
+  if (!info && fallback && sm) info = { ...fallback, sheet: sm.id - SHEET_MARKER_BASE };
   const base: ScanResult = { ok: false, frames: [], markersFound: detected.length, markersExpected: 0, qrRead };
   if (!detected.length) return { ...base, error: 'No registration markers found. Is the whole sheet in the picture and in focus?' };
   if (!info) return { ...base, error: 'Could not read this sheet’s QR code. Load the original clip first, or rescan with the QR sharper.' };

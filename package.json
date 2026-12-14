@@ -12,17 +12,23 @@
   "license": "MIT",
   "type": "module",
   "dependencies": {
+    "@fontsource-variable/familjen-grotesk": "^5.3.1",
+    "@fontsource-variable/martian-mono": "^5.3.1",
+    "@fontsource-variable/syne": "^5.3.1",
+    "@phosphor-icons/web": "^2.1.2",
     "fflate": "^0.8.4",
     "gifenc": "^1.0.3",
     "js-aruco2": "^2.0.0",
     "jsqr": "^1.4.0",
     "mediabunny": "^1.66.7",
+    "motion": "^15.0.2",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@types/qrcode": "^1.5.6",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
     "playwright-core": "1.66",
     "typescript": "^7.0.2",
     "vite": "^8.4.3"
