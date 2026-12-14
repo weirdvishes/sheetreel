@@ -12,8 +12,9 @@
   "license": "MIT",
   "type": "module",
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.1",
-    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource-variable/familjen-grotesk": "^5.3.1",
+    "@fontsource-variable/martian-mono": "^5.3.1",
+    "@fontsource-variable/syne": "^5.3.1",
     "@phosphor-icons/web": "^2.1.2",
     "fflate": "^0.8.4",
     "gifenc": "^1.0.3",
