@@ -19,6 +19,16 @@ export interface ScanResult {
   rmsPx?: number;
   overlay?: ImageBitmap; // small preview with detections drawn on it
   qrRead: boolean;
+  /** What the scan reveal animation needs, all in the coordinates of `photo`. */
+  reveal?: ScanReveal;
+}
+
+export interface ScanReveal {
+  photo: ImageBitmap; // the clean photo, downscaled (same scale as overlay)
+  markers: Pt[][]; // corners of every marker that was used, nearest the top-left first
+  page: Pt[]; // the sheet's corners in the photo: top-left, top-right, bottom-right, bottom-left
+  pageMm: { w: number; h: number };
+  cellsMm: { x: number; y: number; w: number; h: number }[]; // cells in page millimetres, in frame order
 }
 
 const MAX_SCAN_SIDE = 5000;
@@ -139,7 +149,8 @@ export async function processScan(img: ImageData, opts: ScanOptions, fallback?: 
   }
 
   const overlay = await drawOverlay(img, L, byId, global.H);
-  return { ok: true, info, frames, markersFound: byId.size, markersExpected: expected, rmsPx: global.rms, overlay, qrRead };
+  const reveal = await revealData(img, L, byId, global.H, frames.length);
+  return { ok: true, info, frames, markersFound: byId.size, markersExpected: expected, rmsPx: global.rms, overlay, qrRead, reveal };
 }
 
 function localHomography(L: SheetLayout, found: Map<number, Detected>, c: number, r: number, fallback: H): H {
@@ -224,6 +235,18 @@ function paperGains(img: ImageData, L: SheetLayout, k: number, H: H): [number, n
   const top = samples.slice(0, Math.max(3, Math.ceil(samples.length / 2)));
   const mean = [0, 1, 2].map((ch) => top.reduce((a, s) => a + s[ch], 0) / top.length);
   return mean.map((m) => Math.min(2.5, Math.max(0.8, 248 / Math.max(m, 1)))) as [number, number, number];
+}
+
+async function revealData(img: ImageData, L: SheetLayout, found: Map<number, Detected>, H: H, nFrames: number): Promise<ScanReveal> {
+  const s = Math.min(1, 900 / Math.max(img.width, img.height));
+  const photo = await createImageBitmap(resizeImageData(img, Math.round(img.width * s), Math.round(img.height * s)));
+  const sc = (p: Pt) => ({ x: p.x * s, y: p.y * s });
+  const markers = [...found.values()]
+    .map((d) => d.corners.map(sc))
+    .sort((a, b) => a[0].x + a[0].y - (b[0].x + b[0].y));
+  const W = L.pageW, Hh = L.pageH;
+  const page = [{ x: 0, y: 0 }, { x: W, y: 0 }, { x: W, y: Hh }, { x: 0, y: Hh }].map((p) => sc(apply(H, p)));
+  return { photo, markers, page, pageMm: { w: W, h: Hh }, cellsMm: L.cells.slice(0, nFrames) };
 }
 
 async function drawOverlay(img: ImageData, L: SheetLayout, found: Map<number, Detected>, H: H): Promise<ImageBitmap> {
