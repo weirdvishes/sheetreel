@@ -3,6 +3,8 @@
 export interface RelayInfo { relay: boolean; lan: string[] }
 
 export async function relayInfo(): Promise<RelayInfo | null> {
+  // Static hosting (GitHub Pages) has no relay server, so phone pairing is off there.
+  if (import.meta.env.VITE_STATIC === '1') return null;
   try {
     const r = await fetch('/api/info', { cache: 'no-store' });
     if (!r.ok) return null;
