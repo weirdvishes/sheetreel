@@ -10,6 +10,10 @@ import { openCamera, type CaptureOutcome } from './camera';
 import { relayInfo, newRoomCode, phoneUrl, joinRoom } from './pair';
 import { mountHero } from './hero';
 import * as store from './store';
+import { animate } from 'motion';
+import { mountTrimmer } from './trimmer';
+import { playReveal } from './reveal';
+import { fly, flying, countTo, rectOf, subBox, type Flight } from './motionkit';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const $$ = (sel: string, root: ParentNode = document) => Array.from(root.querySelectorAll<HTMLElement>(sel));
@@ -101,19 +105,104 @@ function go(step: StepName) {
   if (step === 'print' && !hasClipProject()) return toast('Pull some frames from a clip first.', 'err');
   if (step === 'edit' && !total()) return toast('Load a clip or scan some sheets first.', 'err');
   const changed = step !== current;
+  // Capture where things are on screen now, so they can fly to where they belong in the next step.
+  const journey = changed && !reduceMotion ? captureJourney(current, step) : null;
   current = step;
   $$('.step').forEach((s) => {
     const on = s.id === `step-${step}`;
     s.classList.toggle('active', on);
-    if (on && changed && !reduceMotion) { s.classList.remove('entering'); void s.offsetWidth; s.classList.add('entering'); }
+    if (on && changed && !reduceMotion && !journey) { s.classList.remove('entering'); void s.offsetWidth; s.classList.add('entering'); }
   });
   $$('.steps button').forEach((b) => b.classList.toggle('active', b.dataset.step === step));
   movePill();
   updateProjectLabel();
-  if (step === 'print') { refreshGrid(); renderLookPreviews(); renderSheetPreview(); }
+  let ready: Promise<unknown> = Promise.resolve();
+  if (step === 'print') { refreshGrid(); renderLookPreviews(); ready = renderSheetPreview(); }
   if (step === 'scan') renderScanSummary();
   if (step === 'edit') enterEdit(); else stopPlayback();
-  if (changed) window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+  if (changed) window.scrollTo({ top: 0, behavior: reduceMotion || journey ? 'auto' : 'smooth' });
+  if (journey) ready.then(() => requestAnimationFrame(() => journey()));
+}
+
+const visible = (b: { top: number; height: number; left: number; width: number }) =>
+  b.width > 1 && b.top < innerHeight && b.top + b.height > 0 && b.left < innerWidth && b.left + b.width > 0;
+
+/**
+ * One continuous object across steps: frames you kept fly into their cells on the sheet,
+ * the sheet flies into its slot on the scan board, scanned cells fly into the timeline.
+ * Returns a function that runs the flight once the next step is laid out.
+ */
+function captureJourney(from: StepName, to: StepName): (() => void) | null {
+  if (from === 'clip' && to === 'print' && hasClipProject()) {
+    // Positions by frame number; which cell each lands in is decided once the Print step has settled its grid.
+    const k = kept();
+    const strip = $('frameStrip');
+    const starts = [] as { f: number; src: HTMLCanvasElement; box: ReturnType<typeof rectOf> }[];
+    k.forEach((idx, f) => {
+      const cv = (strip.children[idx] as HTMLElement | undefined)?.querySelector('canvas');
+      if (!cv || starts.length >= 60) return;
+      const box = rectOf(cv);
+      if (visible(box)) starts.push({ f, src: cv, box });
+    });
+    if (!starts.length) return null;
+    return () => {
+      const sheet = $<HTMLCanvasElement>('sheetCanvas');
+      const L = computeLayout({ ...S.print, aspect: aspect() });
+      const per = L.cells.length, first = S.sheetIndex * per;
+      const box = rectOf(sheet);
+      const mine = starts.filter((st) => st.f >= first && st.f < first + per);
+      if (!mine.length) return;
+      animate(sheet, { opacity: [0.15, 1] }, { duration: 0.9, delay: 0.25 });
+      fly(mine.map((st, n) => ({ src: st.src, from: st.box, to: subBox(box, L.pageW, L.pageH, L.cells[st.f - first]), delay: n * 0.025, radius: 2 })), { duration: 0.65 });
+    };
+  }
+  if (from === 'print' && to === 'scan' && hasClipProject()) {
+    const sheet = $<HTMLCanvasElement>('sheetCanvas');
+    const box = rectOf(sheet);
+    if (!visible(box)) return null;
+    const copy = document.createElement('canvas');
+    copy.width = sheet.width; copy.height = sheet.height;
+    copy.getContext('2d')!.drawImage(sheet, 0, 0);
+    const n = S.sheetIndex;
+    return () => {
+      const slot = $('slots').children[n] as HTMLElement | undefined;
+      if (!slot) return;
+      slot.classList.add('waiting');
+      fly([{ src: copy, from: box, to: rectOf(slot), radius: 4 }], { duration: 0.7 }).then(() => setTimeout(() => slot.classList.remove('waiting'), 900));
+    };
+  }
+  if (from === 'scan' && to === 'edit') {
+    const g = gridForScan();
+    if (!g) return null;
+    const L = computeLayout({ ...g, aspect: aspect() });
+    const per = perSheet();
+    const starts = [] as { i: number; box: ReturnType<typeof rectOf> }[];
+    Array.from($('slots').children).forEach((slot, s) => {
+      if (!(slot as HTMLElement).classList.contains('full')) return;
+      const sb = rectOf(slot);
+      if (!visible(sb)) return;
+      for (let j = 0; j < per; j++) {
+        const i = s * per + j;
+        if (S.scans.has(i)) starts.push({ i, box: subBox(sb, L.pageW, L.pageH, L.cells[j]) });
+      }
+    });
+    if (!starts.length) return null;
+    return () => {
+      const tl = $('timeline');
+      const win = rectOf(tl); // only frames inside the timeline's visible window, never ones scrolled out of it
+      const inside = (b: ReturnType<typeof rectOf>) => b.left >= win.left - 1 && b.left + b.width <= win.left + win.width + 1 && visible(b);
+      const flights: Flight[] = [];
+      for (const st of starts) {
+        const cv = (tl.children[st.i] as HTMLElement | undefined)?.querySelector('canvas');
+        if (!cv || flights.length >= 16) continue;
+        const to = rectOf(cv);
+        if (!inside(to)) continue;
+        flights.push({ src: S.scans.get(st.i)!, from: st.box, to, delay: flights.length * 0.025, radius: 6 });
+      }
+      fly(flights, { duration: 0.55 });
+    };
+  }
+  return null;
 }
 $$('.steps button').forEach((b) => b.addEventListener('click', () => go(b.dataset.step as StepName)));
 document.addEventListener('click', (e) => {
@@ -178,6 +267,8 @@ $<HTMLInputElement>('clipInput').addEventListener('change', (e) => {
 });
 $('swapClip').addEventListener('click', () => $('clipInput').click());
 
+let trimmer: ReturnType<typeof mountTrimmer> | null = null;
+
 async function loadClip(file: File | Blob, restore = false) {
   try {
     const clip = await openClip(file, (file as File).name);
@@ -193,6 +284,19 @@ async function loadClip(file: File | Blob, restore = false) {
     v.src = URL.createObjectURL(file);
     showHero(false);
     $('clipEditor').classList.remove('hidden');
+    trimmer?.destroy();
+    trimmer = mountTrimmer($('trimmer'), {
+      clip,
+      video: v,
+      get: () => ({ inT: S.inT, outT: S.outT, fps: clipFps() }),
+      set: (a, b) => {
+        S.inT = a; S.outT = b;
+        $<HTMLInputElement>('inT').value = String(a);
+        $<HTMLInputElement>('outT').value = String(b);
+        updateEstimate();
+        save();
+      },
+    });
     $<HTMLInputElement>('inT').value = String(S.inT);
     $<HTMLInputElement>('outT').value = String(S.outT);
     $<HTMLInputElement>('inT').max = $<HTMLInputElement>('outT').max = String(clip.duration);
@@ -212,7 +316,25 @@ function updateEstimate() {
   const n = sampleTimes(S.inT, S.outT, clipFps()).length;
   const grid = S.print.auto ? suggestGrid(S.print.paper, S.print.orientation, aspect()) : S.print;
   const sheets = Math.ceil(n / (grid.cols * grid.rows));
-  $('clipEstimate').textContent = `${n} drawings on ${sheets} sheet${sheets === 1 ? '' : 's'} of ${S.print.paper}`;
+  const est = $('clipEstimate');
+  if (!est.querySelector('.odo')) {
+    est.innerHTML = `<span class="odo" data-k="n"></span> drawings on <span class="odo" data-k="s"></span> <span class="sheet-word"></span> of <span class="paper-name"></span><span class="paper-stack" aria-hidden="true"></span>`;
+  }
+  countTo(est.querySelector<HTMLElement>('[data-k="n"]')!, n);
+  countTo(est.querySelector<HTMLElement>('[data-k="s"]')!, sheets);
+  est.querySelector('.sheet-word')!.textContent = sheets === 1 ? 'sheet' : 'sheets';
+  est.querySelector('.paper-name')!.textContent = S.print.paper;
+  // A little stack of paper, one per sheet (up to 12)
+  const stack = est.querySelector<HTMLElement>('.paper-stack')!;
+  const want = Math.min(12, sheets);
+  while (stack.childElementCount > want) stack.lastElementChild!.remove();
+  while (stack.childElementCount < want) {
+    const ps = document.createElement('i');
+    ps.style.setProperty('--r', `${((stack.childElementCount * 37) % 11) - 5}deg`);
+    stack.append(ps);
+    if (!reduceMotion) animate(ps, { opacity: [0, 1], y: [-10, 0] }, { type: 'spring', visualDuration: 0.35, bounce: 0.45 });
+  }
+  stack.dataset.more = sheets > 12 ? `+${sheets - 12}` : '';
   ($('pullFrames') as HTMLButtonElement).disabled = n === 0 || n > 2000;
 }
 
@@ -221,11 +343,12 @@ for (const id of ['inT', 'outT'] as const) {
     const v = Math.max(0, Math.min(S.clip?.duration ?? 0, +(e.target as HTMLInputElement).value || 0));
     if (id === 'inT') S.inT = v; else S.outT = v;
     updateEstimate();
+    trimmer?.update();
   });
 }
-$('setIn').addEventListener('click', () => { S.inT = +$<HTMLVideoElement>('clipVideo').currentTime.toFixed(3); $<HTMLInputElement>('inT').value = String(S.inT); updateEstimate(); });
-$('setOut').addEventListener('click', () => { S.outT = +$<HTMLVideoElement>('clipVideo').currentTime.toFixed(3); $<HTMLInputElement>('outT').value = String(S.outT); updateEstimate(); });
-$('sampleFps').addEventListener('change', (e) => { S.sampleFps = (e.target as HTMLSelectElement).value; updateEstimate(); });
+$('setIn').addEventListener('click', () => { S.inT = +$<HTMLVideoElement>('clipVideo').currentTime.toFixed(3); $<HTMLInputElement>('inT').value = String(S.inT); updateEstimate(); trimmer?.update(); });
+$('setOut').addEventListener('click', () => { S.outT = +$<HTMLVideoElement>('clipVideo').currentTime.toFixed(3); $<HTMLInputElement>('outT').value = String(S.outT); updateEstimate(); trimmer?.update(); });
+$('sampleFps').addEventListener('change', (e) => { S.sampleFps = (e.target as HTMLSelectElement).value; updateEstimate(); trimmer?.update(); });
 
 let pullAbort: AbortController | null = null;
 $('pullFrames').addEventListener('click', () => pullFrames());
@@ -496,6 +619,14 @@ async function* imagesFromFile(file: File): AsyncGenerator<{ name: string; img: 
 /** Process one image (a scan page, a photo, a camera frame). */
 async function processImage(name: string, img: ImageData): Promise<{ res: ScanResult; note?: string }> {
   const card = addScanCard(name);
+  // Show the photo straight away; the scan line sweeps over it while it is read.
+  try {
+    const thumb = await createImageBitmap(img, { resizeWidth: Math.min(640, img.width), resizeQuality: 'medium' });
+    const c = card.querySelector('canvas')!;
+    c.width = thumb.width; c.height = thumb.height;
+    c.getContext('2d')!.drawImage(thumb, 0, 0);
+    thumb.close();
+  } catch { /* preview only */ }
   await new Promise((r) => setTimeout(r, 0));
   // Once any sheet has been read, its layout identifies the others even if their QR is unreadable.
   const fallback = hasClipProject() ? ({ ...sheetInfo(0), sheet: undefined } as any) : S.scanInfo ? ({ ...S.scanInfo, sheet: undefined } as any) : undefined;
@@ -507,7 +638,19 @@ async function processImage(name: string, img: ImageData): Promise<{ res: ScanRe
   }
   const note = acceptScan(res);
   results.push({ name, res, note });
-  fillScanCard(card, name, res, note);
+  const media = card.querySelector<HTMLElement>('.scan-media')!;
+  const canReveal = res.ok && !note && res.reveal && !reduceMotion && !document.body.classList.contains('cam-open') && current === 'scan';
+  if (canReveal) {
+    const sheet = res.info!.sheet;
+    landing.add(sheet);
+    fillScanCard(card, name, res, note, false);
+    playReveal(media, res.reveal!, res.frames.map((f) => f.bitmap), () => ($('slots').children[sheet] as HTMLElement) ?? null, () => {
+      landing.delete(sheet);
+      renderScanSummary();
+    }).catch(() => { landing.delete(sheet); renderScanSummary(); });
+  } else {
+    fillScanCard(card, name, res, note);
+  }
   renderScanSummary();
   updateProjectLabel();
   save();
@@ -547,7 +690,7 @@ function acceptScan(res: ScanResult): string | undefined {
     S.scans.set(f.index, f.bitmap);
     saveScan(f.index, f.bitmap);
   }
-  if (res.overlay) sheetThumbs.set(res.info.sheet, res.overlay);
+  scanVersion++;
   return undefined;
 }
 
@@ -560,10 +703,10 @@ function addScanCard(name: string) {
   return d;
 }
 
-function fillScanCard(d: HTMLElement, name: string, res: ScanResult, note?: string) {
+function fillScanCard(d: HTMLElement, name: string, res: ScanResult, note?: string, showOverlay = true) {
   d.className = `scan-item ${!res.ok ? 'err' : note || res.markersFound < res.markersExpected ? 'warn' : 'ok'}`;
-  const c = d.querySelector('canvas')!;
-  if (res.overlay) {
+  const c = d.querySelector('canvas');
+  if (c && showOverlay && res.overlay) {
     c.width = res.overlay.width; c.height = res.overlay.height;
     c.getContext('2d')!.drawImage(res.overlay, 0, 0);
   }
@@ -574,7 +717,51 @@ function fillScanCard(d: HTMLElement, name: string, res: ScanResult, note?: stri
   d.querySelector('.scan-body')!.innerHTML = `<div class="scan-name">${escapeHtml(name)}</div><div class="status"><i class="ph ${icon}"></i>${escapeHtml(status || '')}</div>${note ? `<div class="status"><i class="ph ph-warning"></i>${escapeHtml(note)}</div>` : ''}`;
 }
 
-const sheetThumbs = new Map<number, ImageBitmap>();
+let scanVersion = 0;
+const landing = new Set<number>(); // sheets whose frames are still flying in
+
+/**
+ * A flat little picture of one sheet: scanned cells in full, unscanned cells as a faint ghost
+ * of the printed frame, plus the corner squares. Same layout as the paper, so frames can fly
+ * between it and the timeline or a scan card cell for cell.
+ */
+function drawSlot(slot: HTMLElement, s: number) {
+  const g = gridForScan();
+  if (!g) return;
+  const L = computeLayout({ ...g, aspect: aspect() });
+  const per = perSheet();
+  const k = kept();
+  const key = `${scanVersion}|${L.pageW}x${L.pageH}|${g.cols}x${g.rows}|${S.pulled.filter(Boolean).length}`;
+  if (slot.dataset.key === key) return;
+  slot.dataset.key = key;
+  slot.style.aspectRatio = `${L.pageW} / ${L.pageH}`;
+  let c = slot.querySelector('canvas');
+  if (!c) { c = document.createElement('canvas'); slot.prepend(c); }
+  const pxmm = 1.4;
+  c.width = Math.round(L.pageW * pxmm); c.height = Math.round(L.pageH * pxmm);
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#fbfbfa';
+  ctx.fillRect(0, 0, c.width, c.height);
+  let any = false;
+  for (let j = 0; j < L.cells.length; j++) {
+    const i = s * per + j;
+    if (i >= total()) break;
+    const r = L.cells[j];
+    const [x, y, w, h] = [r.x * pxmm, r.y * pxmm, r.w * pxmm, r.h * pxmm];
+    const scan = S.scans.get(i);
+    const ghost = hasClipProject() ? S.pulled[k[i]] : null;
+    if (scan) { ctx.globalAlpha = 1; ctx.drawImage(scan, x, y, w, h); any = true; }
+    else if (ghost) { ctx.globalAlpha = 0.18; ctx.drawImage(ghost, x, y, w, h); any = true; }
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  }
+  ctx.fillStyle = '#111';
+  const m = (L as any).markerSize ?? 7;
+  for (const mk of L.markers) ctx.fillRect((mk.center.x - m / 2) * pxmm, (mk.center.y - m / 2) * pxmm, m * pxmm, m * pxmm);
+  c.style.opacity = any ? '' : '0';
+}
 
 function sheetsDone(): Set<number> {
   const per = perSheet();
@@ -587,7 +774,7 @@ function sheetsDone(): Set<number> {
 function renderScanSummary() {
   const n = total();
   const have = Array.from({ length: n }, (_, i) => S.scans.has(i)).filter(Boolean).length;
-  $('tallyHave').textContent = String(have);
+  countTo($('tallyHave'), have);
   $('tallyOf').textContent = n ? `of ${n} frames` : 'frames scanned';
   const ring = $('tallyRing') as unknown as SVGCircleElement;
   const C = 2 * Math.PI * 52;
@@ -604,19 +791,11 @@ function renderScanSummary() {
     for (let s = 0; s < sheets; s++) {
       let el = slots.children[s] as HTMLElement | undefined;
       if (!el) { el = document.createElement('div'); el.className = 'slot'; slots.append(el); }
+      if (landing.has(s)) continue; // keep the old picture until the frames have landed
       const full = done.has(s);
-      if (full && !el.classList.contains('full')) {
-        el.classList.add('full');
-        el.innerHTML = '';
-        const thumb = sheetThumbs.get(s);
-        if (thumb) {
-          const c = document.createElement('canvas');
-          c.width = thumb.width; c.height = thumb.height;
-          c.getContext('2d')!.drawImage(thumb, 0, 0);
-          el.append(c);
-        }
-      }
-      if (!full) { el.classList.remove('full'); el.innerHTML = ''; }
+      el.classList.toggle('full', full);
+      el.classList.toggle('ghost', !full && hasClipProject());
+      drawSlot(el, s);
       let label = el.querySelector('.slot-n');
       if (!label) { label = document.createElement('span'); label.className = 'slot-n'; el.append(label); }
       label.textContent = String(s + 1);
@@ -821,6 +1000,59 @@ document.addEventListener('keydown', (e) => {
   if (e.code === 'ArrowLeft') { stopPlayback(); pos = (pos - 1 + seq.length) % Math.max(1, seq.length); draw(); }
 });
 
+// Drag sideways on the picture to scrub, with momentum; tap to play or pause.
+{
+  const cv = $<HTMLCanvasElement>('playerCanvas');
+  let momentum = 0;
+  const hint = $('scrubHint');
+  const dismissHint = () => { if (!hint.classList.contains('gone')) { hint.classList.add('gone'); localStorage.setItem('sr-scrub-hint', '1'); } };
+  if (localStorage.getItem('sr-scrub-hint')) hint.classList.add('gone');
+  const wrap = (p: number) => ((Math.round(p) % seq.length) + seq.length) % seq.length;
+  cv.addEventListener('pointerdown', (e) => {
+    if (!seq.length) return;
+    cancelAnimationFrame(momentum);
+    cv.setPointerCapture(e.pointerId);
+    const x0 = e.clientX, t0 = performance.now(), pos0 = pos, wasPlaying = playing;
+    const step = Math.max(8, Math.min(28, cv.clientWidth / Math.min(seq.length, 36)));
+    const samples: { t: number; x: number }[] = [{ t: t0, x: x0 }];
+    let moved = false;
+    cv.classList.add('grabbing');
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - x0;
+      if (!moved && Math.abs(dx) > 6) { moved = true; stopPlayback(); dismissHint(); }
+      if (!moved) return;
+      pos = wrap(pos0 + dx / step);
+      draw();
+      samples.push({ t: performance.now(), x: ev.clientX });
+      while (samples.length > 2 && samples[0].t < performance.now() - 100) samples.shift();
+    };
+    const up = () => {
+      cv.removeEventListener('pointermove', move);
+      cv.classList.remove('grabbing');
+      if (!moved) {
+        if (performance.now() - t0 < 400) { wasPlaying ? stopPlayback() : play(); dismissHint(); }
+        return;
+      }
+      const a = samples[0], b = samples[samples.length - 1];
+      let v = b.t > a.t ? (b.x - a.x) / (b.t - a.t) / step : 0; // frames per ms
+      if (reduceMotion || Math.abs(v) < 0.004) return;
+      let fpos = pos, last = performance.now();
+      const coast = (t: number) => {
+        const dt = t - last; last = t;
+        fpos += v * dt;
+        v *= Math.pow(0.93, dt / 16);
+        const p = wrap(fpos);
+        if (p !== pos) { pos = p; draw(); }
+        if (Math.abs(v) > 0.002) momentum = requestAnimationFrame(coast);
+      };
+      momentum = requestAnimationFrame(coast);
+    };
+    cv.addEventListener('pointermove', move);
+    cv.addEventListener('pointerup', up, { once: true });
+    cv.addEventListener('pointercancel', up, { once: true });
+  });
+}
+
 const compare = $('compareBtn');
 const setView = (v: 'scan' | 'source') => { if (S.look.view === v) return; S.look.view = v; rebuild(); };
 compare.addEventListener('pointerdown', () => setView('source'));
@@ -839,11 +1071,78 @@ function buildTimeline() {
     if (img) c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height);
     const n = document.createElement('i');
     n.textContent = String(i + 1);
-    d.append(c, n);
+    const grip = document.createElement('span');
+    grip.className = 'tl-grip';
+    grip.title = 'Drag to hold this frame longer';
+    d.style.setProperty('--cw', `${c.width}px`);
+    d.append(c, n, grip);
     tl.append(d);
   });
   updateTimelineState();
 }
+
+const HOLD_STEP = 0.45; // each extra hold adds this much of a frame's width
+const tlWidth = (el: HTMLElement, hold: number) => {
+  const cw = parseFloat(el.style.getPropertyValue('--cw')) || 100;
+  el.style.width = `${cw + (hold - 1) * cw * HOLD_STEP}px`;
+};
+
+function setFrameMeta(i: number, patch: Partial<FrameMeta>, rebuildNow = true) {
+  S.meta.set(i, { ...(S.meta.get(i) ?? { hold: 1, skip: false }), ...patch });
+  if (i === selected) {
+    const m = S.meta.get(i)!;
+    $<HTMLSelectElement>('holdSel').value = String(m.hold);
+    $<HTMLInputElement>('skipChk').checked = m.skip;
+  }
+  updateTimelineState();
+  if (rebuildNow) { rebuild(); save(); }
+}
+
+let suppressTlClick = 0;
+$('timeline').addEventListener('pointerdown', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('.tl');
+  if (!el) return;
+  const i = +el.dataset.i!;
+  const x0 = e.clientX, y0 = e.clientY;
+  const startHold = S.meta.get(i)?.hold ?? 1;
+  const cw = parseFloat(el.style.getPropertyValue('--cw')) || 100;
+  const onGrip = (e.target as HTMLElement).classList.contains('tl-grip');
+  let flicked = false;
+  el.setPointerCapture(e.pointerId); // keep getting moves once the pointer leaves the frame
+  if (onGrip) {
+    e.preventDefault();
+    el.classList.add('stretching');
+  }
+  const move = (ev: PointerEvent) => {
+    const dx = ev.clientX - x0, dy = ev.clientY - y0;
+    if (onGrip) {
+      const hold = Math.max(1, Math.min(8, startHold + Math.round(dx / (cw * HOLD_STEP))));
+      if (hold !== (S.meta.get(i)?.hold ?? 1)) { setFrameMeta(i, { hold }, false); navigator.vibrate?.(4); }
+      return;
+    }
+    if (!flicked && dy > 34 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+      flicked = true;
+      suppressTlClick = performance.now();
+      const skip = !(S.meta.get(i)?.skip ?? false);
+      setFrameMeta(i, { skip });
+      if (!reduceMotion) animate(el, { y: [dy, 0] }, { type: 'spring', visualDuration: 0.4, bounce: 0.35 });
+      toast(skip ? `Frame ${i + 1} skipped` : `Frame ${i + 1} back in`);
+    }
+  };
+  const up = () => {
+    el.removeEventListener('pointermove', move);
+    if (onGrip) {
+      el.classList.remove('stretching');
+      suppressTlClick = performance.now();
+      rebuild();
+      save();
+      if (!reduceMotion) animate(el.querySelector('b') ?? el, { scale: [1.25, 1] }, { type: 'spring', visualDuration: 0.3, bounce: 0.5 });
+    }
+  };
+  el.addEventListener('pointermove', move);
+  el.addEventListener('pointerup', up, { once: true });
+  el.addEventListener('pointercancel', up, { once: true });
+});
 
 function updateTimelineState() {
   const fr = frames();
@@ -853,12 +1152,14 @@ function updateTimelineState() {
     el.classList.toggle('sel', i === selected);
     let b = el.querySelector('b');
     if (fr[i].hold > 1) { b ??= el.appendChild(document.createElement('b')); b.textContent = `×${fr[i].hold}`; } else b?.remove();
+    tlWidth(el as HTMLElement, fr[i].hold);
+    el.classList.toggle('held', fr[i].hold > 1);
   });
 }
 
 $('timeline').addEventListener('click', (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>('.tl');
-  if (!el) return;
+  if (!el || performance.now() - suppressTlClick < 350) return;
   selected = +el.dataset.i!;
   const m = S.meta.get(selected) ?? { hold: 1, skip: false };
   $('frameTools').classList.remove('hidden');
@@ -1023,4 +1324,4 @@ if (remoteCode && /^[A-Z0-9]{4,12}$/.test(remoteCode)) bootRemote(remoteCode);
 else restore();
 
 // Test hook (used by the automated end-to-end tests only)
-(window as any).__sheetreel = { S, go, loadClip, pullFrames, addScans, whenScansDone: () => scanQueue, results, total, projectId, sheetContent, sheetCount, frames, rebuild, seqLength: () => seq.length, sheetsDone };
+(window as any).__sheetreel = { S, go, loadClip, pullFrames, addScans, whenScansDone: () => scanQueue, results, total, projectId, sheetContent, sheetCount, frames, rebuild, seqLength: () => seq.length, sheetsDone, flying, settle: async () => { while (flying() || landing.size) await new Promise((r) => setTimeout(r, 50)); } };

@@ -67,6 +67,7 @@
         <div class="clip-grid">
           <div class="video-wrap">
             <video id="clipVideo" playsinline muted controls></video>
+            <div class="trimmer" id="trimmer"></div>
             <div class="trim">
               <label class="field-inline">In <input type="number" id="inT" step="0.01" min="0" /> s</label>
               <button id="setIn" class="btn btn-quiet btn-sm"><i class="ph ph-bracket-square"></i>Use playhead</button>
@@ -189,7 +190,10 @@
     <section id="step-edit" class="step">
       <div class="split split-right">
         <div class="player">
-          <div class="stage"><canvas id="playerCanvas" width="960" height="540"></canvas></div>
+          <div class="stage">
+            <canvas id="playerCanvas" width="960" height="540"></canvas>
+            <div class="scrub-hint" id="scrubHint"><i class="ph ph-hand-swipe-right"></i>Drag to scrub, tap to play</div>
+          </div>
           <div class="transport">
             <button id="playBtn" class="btn btn-primary btn-icon" aria-label="Play"><i class="ph-fill ph-play"></i></button>
             <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Position" />
@@ -197,9 +201,10 @@
             <button id="compareBtn" class="btn btn-quiet btn-sm" title="Hold to see the original clip"><i class="ph ph-eye"></i>Hold for original</button>
           </div>
           <div class="timeline" id="timeline"></div>
+          <p class="hint timeline-hint">Drag a frame’s right edge to hold it longer. Flick a frame down to skip it.</p>
           <div class="frame-tools hidden" id="frameTools">
             <span class="meta" id="frameToolsLabel"></span>
-            <label class="field-inline">Hold <select id="holdSel"><option>1</option><option>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select> frames</label>
+            <label class="field-inline">Hold <select id="holdSel"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option></select> frames</label>
             <label class="check"><input type="checkbox" id="skipChk" /> Skip</label>
           </div>
         </div>

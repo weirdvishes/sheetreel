@@ -64,6 +64,28 @@ try {
   console.log('clip', clipInfo);
   check(clipInfo.total === 30 && clipInfo.pulled === 30, `pulled 30 frames at 12 fps from a 2.5 s clip, no duplicate at the end (got ${clipInfo.pulled})`);
   check(clipInfo.audio, 'clip audio track detected');
+
+  // Filmstrip trimmer: drag the out bracket in, then all the way back out
+  await page.waitForFunction(() => document.querySelectorAll('.trim-strip canvas').length >= 6);
+  await page.locator('#clipEditor').scrollIntoViewIfNeeded();
+  const track = await page.locator('.trim-track').boundingBox();
+  let outH = await page.locator('.trim-handle.out').boundingBox();
+  await page.mouse.move(outH.x + outH.width / 2, outH.y + outH.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width * 0.6, outH.y + outH.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(1000);
+  const trimmed = await page.evaluate(() => ({ out: window.__sheetreel.S.outT, field: +document.getElementById('outT').value, n: document.querySelector('#clipEstimate [data-k="n"]').textContent, sheets: document.querySelectorAll('.paper-stack i').length }));
+  check(trimmed.out > 1.3 && trimmed.out < 1.7 && trimmed.field === trimmed.out && +trimmed.n >= 15 && +trimmed.n <= 21, `dragging the out bracket trims the clip and the count rolls down (${JSON.stringify(trimmed)})`);
+  await shot('1-trimmer');
+  outH = await page.locator('.trim-handle.out').boundingBox();
+  await page.mouse.move(outH.x + outH.width / 2, outH.y + outH.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width + 60, outH.y + outH.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(1000);
+  const untrimmed = await page.evaluate(() => ({ out: window.__sheetreel.S.outT, dur: +window.__sheetreel.S.clip.duration.toFixed(3), n: document.querySelector('#clipEstimate [data-k="n"]').textContent }));
+  check(untrimmed.out === untrimmed.dur && untrimmed.n === '30', `dragging it back restores the whole clip (${JSON.stringify(untrimmed)})`);
   await shot('1-clip');
 
   // Drop every 10th frame via the UI to exercise selection
@@ -72,9 +94,18 @@ try {
   check(afterDrop === 29, `clicking a frame drops it (${afterDrop} kept)`);
   await page.click('.thumb[data-i="29"]');
 
-  // 2. Print
+  // 2. Print: kept frames fly into their cells on the sheet
+  await page.locator('#frameStrip').scrollIntoViewIfNeeded();
+  await page.evaluate(() => {
+    window.__flights = 0;
+    new MutationObserver((ms) => ms.forEach((m) => m.addedNodes.forEach((n) => n.classList?.contains('flight-layer') && window.__flights++))).observe(document.body, { childList: true });
+  });
   await page.click('.steps button[data-step="print"]');
-  await page.waitForTimeout(400);
+  await page.waitForTimeout(250);
+  await shot('2-journey-midflight');
+  await page.evaluate(() => window.__sheetreel.settle());
+  const journey = await page.evaluate(() => ({ flights: window.__flights, left: !!document.querySelector('.flight-layer'), opacity: getComputedStyle(document.getElementById('sheetCanvas')).opacity }));
+  check(journey.flights >= 1 && !journey.left && journey.opacity === '1', `frames fly from the strip into the sheet and the copies clean up (${JSON.stringify(journey)})`);
   await page.click('.look[data-look="faded"]');
   await page.waitForTimeout(300);
   await shot('2-print-faded');
@@ -141,6 +172,10 @@ try {
   check(flat.missing === 0, `flatbed: every frame recovered (${flat.n - flat.missing}/${flat.n})`);
   check(flat.misordered === 0, `flatbed: frames in the right order regardless of page order (${flat.misordered} misplaced)`);
   check(flat.minCorr > 0.95, `flatbed: frames line up with the originals (min correlation ${flat.minCorr})`);
+  await page.evaluate(() => window.__sheetreel.settle());
+  const reveal = await page.evaluate(() => ({ cards: document.querySelectorAll('.reveal-photo').length, markers: document.querySelectorAll('.reveal-photo .mk').length, full: document.querySelectorAll('.slot.full canvas').length, left: !!document.querySelector('.flight-layer') }));
+  check(reveal.cards >= 3 && reveal.markers > 30 && reveal.full === 3 && !reveal.left, `scan reveal: markers light up, sheets straighten, frames land in their slots (${JSON.stringify(reveal)})`);
+  await shot('3-scan-reveal');
   await shot('3-scan-flatbed');
 
   // 3b. Phone photos: rotated (one upside down), perspective, bent, uneven light, noise, blur, painted over
@@ -206,6 +241,55 @@ try {
   await page.dispatchEvent('#grain', 'input');
   const seqLen = await page.evaluate(() => window.__sheetreel.seqLength());
   check(seqLen === 32, `holding frame 4 for 3 makes 32 output frames (got ${seqLen})`);
+
+  // Stretch to hold: drag frame 6's right edge out by two steps, then back
+  const gripDrag = async (i, dx) => {
+    await page.locator(`.tl[data-i="${i}"]`).scrollIntoViewIfNeeded();
+    await page.hover(`.tl[data-i="${i}"]`);
+    const g = await page.locator(`.tl[data-i="${i}"] .tl-grip`).boundingBox();
+    await page.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(g.x + g.width / 2 + dx, g.y + g.height / 2, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(350);
+  };
+  const cw = await page.evaluate(() => parseFloat(document.querySelector('.tl[data-i="5"]').style.getPropertyValue('--cw')));
+  await gripDrag(5, cw * 0.45 * 2 + 4);
+  const stretched = await page.evaluate(() => ({ hold: window.__sheetreel.S.meta.get(5)?.hold, seq: window.__sheetreel.seqLength(), w: document.querySelector('.tl[data-i="5"]').getBoundingClientRect().width }));
+  check(stretched.hold === 3 && stretched.seq === 34 && stretched.w > cw * 1.8, `dragging a frame's edge holds it for 3 (${JSON.stringify(stretched)})`);
+  await shot('4-stretch');
+  await gripDrag(5, -(cw * 0.45 * 2 + 4));
+  const unstretched = await page.evaluate(() => ({ hold: window.__sheetreel.S.meta.get(5)?.hold, seq: window.__sheetreel.seqLength() }));
+  check(unstretched.hold === 1 && unstretched.seq === 32, `dragging it back releases the hold (${JSON.stringify(unstretched)})`);
+
+  // Flick down to skip, flick again to bring it back
+  const flick = async (i) => {
+    await page.locator(`.tl[data-i="${i}"]`).scrollIntoViewIfNeeded();
+    const b = await page.locator(`.tl[data-i="${i}"]`).boundingBox();
+    await page.mouse.move(b.x + b.width * 0.4, b.y + b.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width * 0.4, b.y + b.height / 2 + 70, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(450);
+    return page.evaluate((i) => ({ skip: !!window.__sheetreel.S.meta.get(i)?.skip, seq: window.__sheetreel.seqLength() }), i);
+  };
+  const f1 = await flick(2), f2 = await flick(2);
+  check(f1.skip && f1.seq === 31 && !f2.skip && f2.seq === 32, `flicking a frame down skips it, flicking again restores it (${JSON.stringify([f1, f2])})`);
+
+  // Drag on the picture to scrub; tap to play and pause
+  const pc = await page.locator('#playerCanvas').boundingBox();
+  const before = await page.textContent('#posLabel');
+  await page.mouse.move(pc.x + pc.width * 0.3, pc.y + pc.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pc.x + pc.width * 0.3 + 150, pc.y + pc.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(600);
+  const after = await page.textContent('#posLabel');
+  await page.mouse.click(pc.x + pc.width / 2, pc.y + pc.height / 2);
+  const playingNow = await page.getAttribute('#playBtn', 'aria-label');
+  await page.mouse.click(pc.x + pc.width / 2, pc.y + pc.height / 2);
+  const pausedNow = await page.getAttribute('#playBtn', 'aria-label');
+  check(before !== after && playingNow === 'Pause' && pausedNow === 'Play', `dragging the picture scrubs (${before} to ${after}) and tapping plays and pauses`);
   await shot('4-edit');
   await page.click('#playBtn');
   await page.waitForTimeout(700);
@@ -318,14 +402,22 @@ try {
   const restored = await page.evaluate(() => ({ scans: window.__sheetreel.S.scans.size, pulled: window.__sheetreel.S.pulled.filter(Boolean).length, hold: window.__sheetreel.S.meta.get(3)?.hold }));
   check(restored.scans === 30 && restored.pulled === 30 && restored.hold === 3, `reload restores the project (${JSON.stringify(restored)})`);
 
-  // Mobile layout
+  // Mobile layout: bottom tab bar, nothing wider than the screen on any step
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.click('.steps button[data-step="scan"]');
-  await page.waitForTimeout(400);
-  await shot('5-mobile-scan');
-  await page.click('.steps button[data-step="edit"]');
-  await page.waitForTimeout(400);
-  await shot('5-mobile-play');
+  const overflow = [];
+  for (const step of ['clip', 'print', 'scan', 'edit']) {
+    await page.click(`.steps button[data-step="${step}"]`);
+    await page.evaluate(() => window.__sheetreel.settle());
+    await page.waitForTimeout(500);
+    await shot(`5-mobile-${step}`);
+    const m = await page.evaluate(() => {
+      const bar = document.querySelector('.steps').getBoundingClientRect();
+      const wide = [...document.querySelectorAll('.step.active *')].filter((el) => { const r = el.getBoundingClientRect(); return r.width && r.right > innerWidth + 1 && !el.closest('.timeline, .frame-strip, .strip, .trim-track, .cam'); }).slice(0, 3).map((el) => el.className || el.tagName);
+      return { scrollW: document.documentElement.scrollWidth, barBottom: Math.round(innerHeight - bar.bottom), wide };
+    });
+    if (m.scrollW > 391 || m.barBottom > 40 || m.wide.length) overflow.push({ step, ...m });
+  }
+  check(overflow.length === 0, `phone: bottom tab bar and nothing wider than the screen on any step${overflow.length ? ' ' + JSON.stringify(overflow) : ''}`);
 } catch (e) {
   failures++;
   console.error('ERROR', e);
